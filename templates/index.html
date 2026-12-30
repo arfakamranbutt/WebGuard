@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebGuard - Website Security Scanner</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, "Segoe UI", sans-serif; background: #f4f6f8; color: #1c2733; line-height: 1.5; }
+  main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
+  header { text-align: center; margin-bottom: 24px; }
+  h1 { margin: 0; font-size: 2.4rem; color: #12355b; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; }
+  input { flex: 1; min-width: 220px; padding: 14px; font-size: 1.05rem; border: 1px solid #b8c2cc; border-radius: 8px; }
+  button { padding: 14px 22px; font-size: 1.05rem; border: 0; border-radius: 8px; background: #12355b; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .hidden { display: none !important; }
+
+  #loading { text-align: center; margin: 32px 0; }
+  .spinner { width: 40px; height: 40px; margin: 0 auto 8px; border: 4px solid #d5dde5; border-top-color: #12355b;
+             border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #error { margin-top: 20px; padding: 14px; border-radius: 8px; background: #fde8e8; color: #9b1c1c; }
+
+  .target { overflow-wrap: anywhere; }
+  .summary { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .stat { flex: 1; min-width: 130px; background: #fff; border-radius: 8px; padding: 12px; text-align: center; }
+  .stat b { display: block; font-size: 2rem; }
+
+  #cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .card { background: #fff; border-radius: 8px; border-top: 6px solid var(--c); padding: 16px; }
+  .card h3 { margin: 0 0 8px; font-size: 1.1rem; }
+  .card p { margin: 8px 0 0; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 99px; background: var(--c); color: #fff; font-size: .85rem; font-weight: 600; }
+  .green  { --c: #1a7f4b; }
+  .orange { --c: #b45f06; }
+  .red    { --c: #c22f2f; }
+  .gray   { --c: #6b7785; }
+  footer { margin-top: 32px; font-size: .9rem; color: #566472; text-align: center; }
+
+  @media print {
+    /* keep colours, hide the controls, don't split cards across pages */
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { background: #fff; font-size: 11pt; }
+    main { padding: 0; }
+    form, #print, #loading, #error { display: none !important; }
+    #cards { display: block; }
+    .card { break-inside: avoid; margin-bottom: 12px; border: 1px solid #ccc; border-top: 6px solid var(--c); }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>WebGuard</h1>
+    <p>Website security checks, explained in plain language.</p>
+  </header>
+
+  <form id="scan-form" novalidate>
+    <input id="url" type="text" placeholder="Enter a website, e.g. example.com" aria-label="Website address">
+    <button id="scan-button" type="submit">Scan website</button>
+  </form>
+
+  <div id="loading" class="hidden" role="status"><div class="spinner"></div>Scanning...</div>
+  <div id="error" class="hidden" role="alert"></div>
+
+  <section id="report" class="hidden">
+    <h2>Security report</h2>
+    <p class="target" id="target"></p>
+    <div class="summary" id="summary"></div>
+    <div id="cards"></div>
+    <button id="print" type="button">Print / Save as PDF</button>
+  </section>
+
+  <footer>WebGuard performs basic, non-intrusive checks on public HTTP headers and does not replace a professional security audit.</footer>
+</main>
+
+<script>
+  const $ = id => document.getElementById(id);
+
+  // Create an element. textContent is used so text from a scanned site can never run as code.
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+
+  // Pick the card colour from the status and severity.
+  function colorFor(f) {
+  if (f.status === "Pass") return "green";
+  if (f.status === "Inconclusive" || f.status === "N/A") return "gray";
+  if (f.severity === "High") return "red";
+  if (f.severity === "Medium" && f.status === "Missing") return "red";
+  return "orange";
+  }
+
+  function makeCard(f) {
+    const card = el("article", undefined, "card " + colorFor(f));
+    const label = f.status === "Pass" ? f.status : `${f.status} - ${f.severity} severity`;
+    card.append(el("h3", f.check_name), el("span", label, "badge"), el("p", f.explanation));
+    for (const [title, text] of [["Why it matters", f.why_it_matters], ["What to do", f.recommended_fix]]) {
+      const p = el("p");
+      p.append(el("strong", title + ": "), text);
+      card.append(p);
+    }
+    return card;
+  }
+
+  // Draw the whole report from the JSON the server sent back.
+  function showReport(data) {
+    let target = "Scanned: " + data.scanned_url;
+    if (data.final_url !== data.scanned_url) target += " (ended at " + data.final_url + ")";
+    $("target").textContent = target + " on " + new Date().toLocaleString();
+
+    const s = data.summary;
+    const stats = [["Total checks", s.total], ["Passed", s.passed], ["Needs attention", s.needs_attention]];
+    if (s.inconclusive) stats.push(["Inconclusive", s.inconclusive]);
+    $("summary").replaceChildren(...stats.map(([label, value]) => {
+      const box = el("div", label, "stat");
+      box.prepend(el("b", value));
+      return box;
+    }));
+
+    $("cards").replaceChildren(...data.findings.map(makeCard));
+    $("report").classList.remove("hidden");
+  }
+
+  // Send the URL to the Flask API and handle loading and errors.
+  async function scan(event) {
+    event.preventDefault();   // stop the page from reloading
+    $("error").classList.add("hidden");
+    $("report").classList.add("hidden");
+    $("loading").classList.remove("hidden");
+    $("scan-button").disabled = true;
+
+    try {
+      const response = await fetch("/api/scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: $("url").value })
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      showReport(data);
+    } catch (err) {
+      // SyntaxError/TypeError means the server itself could not be reached properly
+      const known = !(err instanceof SyntaxError || err instanceof TypeError);
+      $("error").textContent = known ? err.message : "Something went wrong. Please try again.";
+      $("error").classList.remove("hidden");
+    } finally {
+      $("loading").classList.add("hidden");
+      $("scan-button").disabled = false;
+    }
+  }
+
+  $("scan-form").addEventListener("submit", scan);
+  $("print").addEventListener("click", () => window.print());
+</script>
+</body>
+</html>
