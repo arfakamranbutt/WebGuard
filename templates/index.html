@@ -97,7 +97,7 @@
       <!-- Compact Summary Metrics -->
       <section class="stats-grid" id="summary-stats"></section>
 
-      <!-- Regression Diff Banner (shown when domain was scanned before) -->
+      <!-- Regression Diff Banner -->
       <section class="panel diff-panel hidden" id="diff-box">
         <div class="diff-head">
           <h3>Changes Since Last Scan</h3>
@@ -106,13 +106,28 @@
         <div class="diff-lists" id="diff-lists"></div>
       </section>
 
-      <!-- Score History Trend Chart (pure SVG, zero CDN dependency) -->
+      <!-- Score History Trend Chart -->
       <section class="panel history-panel hidden" id="history-box">
         <div class="history-head">
           <h3>Score History</h3>
           <span class="muted-note" id="history-subtitle"></span>
         </div>
         <div id="history-chart" class="history-chart"></div>
+      </section>
+
+      <!-- Daily Monitoring & Discord Alerts -->
+      <section class="panel watch-panel hidden" id="watch-box">
+        <div class="watch-head">
+          <div>
+            <h3>Monitor Daily &amp; Get Alerts</h3>
+            <p class="muted-note">Re-scans automatically once a day and pings Discord if your score drops or SSL expires soon.</p>
+          </div>
+        </div>
+        <form id="watch-form" class="watch-form" novalidate>
+          <input id="watch-webhook" type="url" placeholder="Optional Discord Webhook URL (https://discord.com/api/webhooks/...)" aria-label="Discord webhook URL">
+          <button type="submit" class="btn-secondary" id="watch-btn">Enable Daily Monitor</button>
+        </form>
+        <p id="watch-status" class="muted-note hidden"></p>
       </section>
 
       <!-- Top 3 Priorities -->

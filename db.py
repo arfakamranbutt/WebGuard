@@ -1,7 +1,8 @@
-"""Neon Postgres persistence, scan history, and regression diff engine."""
+"""Neon Postgres persistence, scan history, diff engine, rate limiting, and monitoring."""
 import json
 import os
 import secrets
+import time
 from urllib.parse import urlparse
 
 import psycopg
@@ -44,7 +45,6 @@ SCHEMA_STATEMENTS = [
     CREATE INDEX IF NOT EXISTS idx_findings_scan_id
         ON findings (scan_id)
     """,
-    # Reserved for daily monitoring & webhook alerts in a later step
     """
     CREATE TABLE IF NOT EXISTS watched_domains (
         id BIGSERIAL PRIMARY KEY,
@@ -53,6 +53,14 @@ SCHEMA_STATEMENTS = [
         last_score INTEGER,
         last_checked_at TIMESTAMPTZ,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS rate_limits (
+        ip_key TEXT NOT NULL,
+        bucket BIGINT NOT NULL,
+        hits INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (ip_key, bucket)
     )
     """,
 ]
@@ -153,7 +161,6 @@ def _fetch_history(cur, domain: str, limit: int = 10) -> list[dict]:
         (domain, limit),
     )
     rows = cur.fetchall()
-    # Reverse so the chart reads oldest -> newest (left to right)
     return [
         {
             "share_slug": r["share_slug"],
@@ -169,11 +176,10 @@ def save_scan(report: dict) -> dict:
     """Save scan + findings, compute diff vs previous scan, and return history metadata."""
     init_db()
     domain = _extract_domain(report.get("final_url") or report["scanned_url"])
-    share_slug = secrets.token_urlsafe(7)  # short, unguessable ~10-char link ID
+    share_slug = secrets.token_urlsafe(7)
 
     with _connect() as conn:
         with conn.cursor() as cur:
-            # 1. Grab the most recent prior scan for this domain
             cur.execute(
                 """
                 SELECT id, share_slug, score, grade, created_at
@@ -195,7 +201,6 @@ def save_scan(report: dict) -> dict:
 
             diff = compute_diff(prev_scan, prev_findings, report)
 
-            # 2. Insert the new scan row
             cur.execute(
                 """
                 INSERT INTO scans (share_slug, domain, url, score, grade, tls_days_left, report_json)
@@ -215,7 +220,6 @@ def save_scan(report: dict) -> dict:
             inserted = cur.fetchone()
             scan_id = inserted["id"]
 
-            # 3. Insert individual findings for fast diff queries
             finding_rows = [
                 (
                     scan_id,
@@ -235,7 +239,6 @@ def save_scan(report: dict) -> dict:
                     finding_rows,
                 )
 
-            # 4. Return recent history including this new scan
             history = _fetch_history(cur, domain, limit=10)
         conn.commit()
 
@@ -283,3 +286,87 @@ def get_domain_history(domain: str, limit: int = 15) -> list[dict]:
     with _connect() as conn:
         with conn.cursor() as cur:
             return _fetch_history(cur, clean, limit=limit)
+
+
+def check_rate_limit(client_ip: str, limit: int = 10, window_seconds: int = 60) -> tuple[bool, int, int]:
+    """Fixed-window rate limiter stored in Postgres so it works across serverless instances."""
+    init_db()
+    now = int(time.time())
+    bucket = now // window_seconds
+    reset_at = (bucket + 1) * window_seconds
+    ip_key = (client_ip or "unknown")[:64]
+
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO rate_limits (ip_key, bucket, hits)
+                VALUES (%s, %s, 1)
+                ON CONFLICT (ip_key, bucket)
+                DO UPDATE SET hits = rate_limits.hits + 1
+                RETURNING hits
+                """,
+                (ip_key, bucket),
+            )
+            hits = cur.fetchone()["hits"]
+            if hits == 1:
+                cur.execute("DELETE FROM rate_limits WHERE bucket < %s", (bucket - 60,))
+        conn.commit()
+
+    allowed = hits <= limit
+    remaining = max(0, limit - hits)
+    return allowed, remaining, reset_at
+
+
+def upsert_watch(domain: str, webhook_url: str | None, last_score: int | None = None) -> dict:
+    """Save or update a domain for daily automated re-scans."""
+    init_db()
+    clean = _extract_domain(domain if "://" in domain else f"https://{domain}")
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO watched_domains (domain, webhook_url, last_score, last_checked_at)
+                VALUES (%s, %s, %s, NOW())
+                ON CONFLICT (domain)
+                DO UPDATE SET
+                    webhook_url = EXCLUDED.webhook_url,
+                    last_score = COALESCE(EXCLUDED.last_score, watched_domains.last_score)
+                RETURNING id, domain, webhook_url, last_score, last_checked_at
+                """,
+                (clean, webhook_url, last_score),
+            )
+            row = cur.fetchone()
+        conn.commit()
+    return row
+
+
+def get_watched_domains(limit: int = 20) -> list[dict]:
+    init_db()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, domain, webhook_url, last_score, last_checked_at
+                FROM watched_domains
+                ORDER BY last_checked_at ASC NULLS FIRST
+                LIMIT %s
+                """,
+                (limit,),
+            )
+            return cur.fetchall()
+
+
+def update_watch_result(domain: str, new_score: int) -> None:
+    init_db()
+    with _connect() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE watched_domains
+                SET last_score = %s, last_checked_at = NOW()
+                WHERE domain = %s
+                """,
+                (new_score, domain),
+            )
+        conn.commit()

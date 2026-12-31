@@ -1,7 +1,6 @@
 """Orchestrates SSRF-safe fetching plus parallel HTTP, TLS, and DNS checks."""
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
-from .plain_guide import CATEGORIES, build_verdict, enrich_findings
 
 import requests
 
@@ -19,6 +18,7 @@ from .checks_http import (
 )
 from .checks_tls import check_tls
 from .kb_and_scorer import attach_snippets, calculate_grade, detect_stack
+from .plain_guide import CATEGORIES, build_verdict, enrich_findings
 from .ssrf import BlockedAddress, normalize_url, probe_http_redirect, resolve_public_ips, safe_fetch
 
 __all__ = ["BlockedAddress", "scan_target"]
@@ -39,8 +39,11 @@ def scan_target(raw_url: str) -> dict:
 
     final_url = fetch_result.final_url if fetch_result else url
     final_host = urlparse(final_url).hostname or host
-    tls_ip = (verified_ips[0] if final_host == host
-              else resolve_public_ips(final_host, 443)[0])
+    tls_ip = (
+        verified_ips[0]
+        if final_host == host
+        else resolve_public_ips(final_host, 443)[0]
+    )
 
     # Run independent passive checks in parallel to stay snappy on Vercel
     with ThreadPoolExecutor(max_workers=3) as pool:
@@ -54,11 +57,16 @@ def scan_target(raw_url: str) -> dict:
     if fetch_result is None:
         # Certificate/TLS failure: still return a structured report card instead of crashing
         findings = [
-            make_finding("https", "HTTPS & HTTP Redirect", "Missing", "High",
-                         "A trusted HTTPS connection could not be completed.",
-                         "Visitors see scary browser warnings and cannot safely exchange data.",
-                         "Check certificate validity, expiry, and full chain on your host.",
-                         evidence=(fetch_error or "")[:160]),
+            make_finding(
+                "https",
+                "HTTPS & HTTP Redirect",
+                "Missing",
+                "High",
+                "A trusted HTTPS connection could not be completed.",
+                "Visitors see scary browser warnings and cannot safely exchange data.",
+                "Check certificate validity, expiry, and full chain on your host.",
+                evidence=(fetch_error or "")[:160],
+            ),
             tls_finding,
             *dns_findings,
         ]
@@ -87,7 +95,6 @@ def scan_target(raw_url: str) -> dict:
         stack = detect_stack(hdrs)
         chain = fetch_result.redirect_chain
 
-    
     attach_snippets(findings)
     enrich_findings(findings)
     score, grade = calculate_grade(findings)
@@ -101,25 +108,6 @@ def scan_target(raw_url: str) -> dict:
         "grade": grade,
         "verdict": verdict,
         "categories": CATEGORIES,
-        "detected_stack": stack,
-        "tls_days_left": tls_days_left,
-        "redirect_chain": chain,
-        "summary": {
-            "total": len(findings),
-            "passed": count("Pass"),
-            "needs_attention": count("Warning", "Missing"),
-            "inconclusive": count("Inconclusive"),
-            "not_applicable": count("N/A"),
-        },
-        "findings": findings,
-    }
-    count = lambda *statuses: sum(f["status"] in statuses for f in findings)
-
-    return {
-        "scanned_url": url,
-        "final_url": final_url,
-        "score": score,
-        "grade": grade,
         "detected_stack": stack,
         "tls_days_left": tls_days_left,
         "redirect_chain": chain,

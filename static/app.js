@@ -410,6 +410,14 @@
     renderDiff(data.diff);
     renderHistoryChart(data.history);
 
+    const watchBox = $("watch-box");
+    if (data.domain && data.db_saved) {
+      watchBox.classList.remove("hidden");
+      $("watch-status").classList.add("hidden");
+    } else {
+      watchBox.classList.add("hidden");
+    }
+
     $("copy-share-link").classList.toggle("hidden", !data.share_slug);
 
     updateFilterCounts();
@@ -478,6 +486,39 @@
   $("copy-dev-summary").addEventListener("click", () => {
     if (!currentReport) return;
     copyText(buildDeveloperSummary(currentReport), $("copy-dev-summary"), "Copy Summary for Developer");
+  });
+
+  $("watch-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (!currentReport || !currentReport.domain) return;
+    const statusEl = $("watch-status");
+    const btn = $("watch-btn");
+    btn.disabled = true;
+    statusEl.classList.remove("hidden", "ok", "err");
+    statusEl.textContent = "Saving monitoring settings…";
+
+    try {
+      const resp = await fetch("/api/watch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domain: currentReport.domain,
+          webhook_url: $("watch-webhook").value.trim(),
+          last_score: currentReport.score,
+        }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Could not enable monitoring.");
+      statusEl.classList.add("ok");
+      statusEl.textContent = data.alerts_enabled
+        ? `Daily monitor + Discord alerts active for ${data.domain}.`
+        : `Daily monitor active for ${data.domain} (history updates automatically).`;
+    } catch (err) {
+      statusEl.classList.add("err");
+      statusEl.textContent = err.message;
+    } finally {
+      btn.disabled = false;
+    }
   });
 
   $("toggle-all-tech").addEventListener("click", () => {
