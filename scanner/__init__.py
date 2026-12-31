@@ -1,6 +1,7 @@
 """Orchestrates SSRF-safe fetching plus parallel HTTP, TLS, and DNS checks."""
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
+from .plain_guide import CATEGORIES, build_verdict, enrich_findings
 
 import requests
 
@@ -86,8 +87,32 @@ def scan_target(raw_url: str) -> dict:
         stack = detect_stack(hdrs)
         chain = fetch_result.redirect_chain
 
+    
     attach_snippets(findings)
+    enrich_findings(findings)
     score, grade = calculate_grade(findings)
+    verdict = build_verdict(score, grade, findings)
+    count = lambda *statuses: sum(f["status"] in statuses for f in findings)
+
+    return {
+        "scanned_url": url,
+        "final_url": final_url,
+        "score": score,
+        "grade": grade,
+        "verdict": verdict,
+        "categories": CATEGORIES,
+        "detected_stack": stack,
+        "tls_days_left": tls_days_left,
+        "redirect_chain": chain,
+        "summary": {
+            "total": len(findings),
+            "passed": count("Pass"),
+            "needs_attention": count("Warning", "Missing"),
+            "inconclusive": count("Inconclusive"),
+            "not_applicable": count("N/A"),
+        },
+        "findings": findings,
+    }
     count = lambda *statuses: sum(f["status"] in statuses for f in findings)
 
     return {
